@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snow day</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#14233f}
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+  p,button{position:fixed;font:15px system-ui,sans-serif;color:#dbe7ff}
+  p{top:4px;left:16px;right:110px;pointer-events:none}
+  button{top:12px;right:12px;background:#ffffff1a;border:1px solid #ffffff55;border-radius:8px;padding:6px 14px;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas></canvas>
+<p>Click to make a snowball. Drag it through the snow to grow it. Drop one on another to build a snowman.</p>
+<button>Start over</button>
+<script>
+const cv = document.querySelector('canvas'), g = cv.getContext('2d');
+const STEP = 4, MAXR = 90;
+let W, H, ground = [], flakes = [], balls = [], held = null, px = 0, py = 0, last = 0;
+
+function resize(){
+  const d = devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W*d; cv.height = H*d; g.setTransform(d,0,0,d,0,0);
+  const n = Math.ceil(W/STEP)+1;
+  while (ground.length < n) ground.push(4);
+  ground.length = n;
+  const want = Math.min(350, W*H/4000|0);
+  while (flakes.length < want) flakes.push(newFlake(Math.random()*H));
+  flakes.length = want;
+}
+function newFlake(y=-5){
+  return {x:Math.random()*W, y, r:1+Math.random()*2.5, p:Math.random()*7};
+}
+const col = x => Math.max(0, Math.min(ground.length-1, Math.round(x/STEP)));
+const surface = x => H - ground[col(x)];
+
+// roll over snow: lift it off the ground and add its area to the ball
+function collect(b, dist){
+  if (b.y + b.r < surface(b.x) - 8 || b.over) return;
+  let area = 0;
+  const reach = b.r*.7, share = Math.min(.6, Math.abs(dist)/(reach*2));
+  for (let i=col(b.x-reach); i<=col(b.x+reach); i++){
+    const take = Math.max(0, ground[i]-2) * share;
+    ground[i] -= take; area += take*STEP;
+  }
+  b.r = Math.min(MAXR, Math.sqrt(b.r*b.r + area/Math.PI*.6));
+}
+
+const at = (x,y) => [...balls].reverse().find(b => Math.hypot(b.x-x, b.y-y) < b.r+6);
+
+cv.onpointerdown = e => {
+  px = e.clientX; py = e.clientY;
+  held = at(px,py);
+  if (!held){
+    held = {x:px, y:py, r:14, a:0, vx:0, vy:0, under:null, over:null,
+            dots:Array.from({length:7},()=>[Math.random()*6.3, Math.random()*.75])};
+    balls.push(held);
+  }
+  if (held.under){ held.under.over = null; held.under = null; }
+  held.vx = held.vy = 0;
+  cv.setPointerCapture(e.pointerId);
+  cv.style.cursor = 'grabbing';
+};
+cv.onpointermove = e => { px = e.clientX; py = e.clientY; };
+cv.onpointerup = cv.onpointercancel = () => {
+  if (!held) return;
+  const b = held; held = null; cv.style.cursor = 'grab';
+  // look for a ball underneath with nothing already on top
+  const base = balls.filter(o => o!==b && !o.over && !isAbove(o,b) &&
+      Math.abs(o.x-b.x) < o.r*.9 && b.y < o.y - o.r*.5 && b.r <= o.r*1.15)
+    .sort((m,n)=>m.y-n.y)[0];
+  if (base){ b.under = base; base.over = b; b.off = (b.x-base.x)*.25; b.vx = b.vy = 0; }
+};
+const isAbove = (o,b) => { for(let c=b.over;c;c=c.over) if(c===o) return true; return false; };
+document.querySelector('button').onclick = () => { balls = []; held = null; ground.fill(4); };
+
+function update(k){
+  // gentle drifts build up everywhere, up to about a fifth of the screen
+  const cap = H*.2;
+  for (let i=0;i<ground.length;i++)
+    if (ground[i]<cap) ground[i] += (.03 + .012*Math.sin(i*.07))*k;
+  for (let i=1;i<ground.length;i++){       // soften sharp edges
+    const d = ground[i]-ground[i-1];
+    if (Math.abs(d)>3){ const m=(d-Math.sign(d)*3)*.25; ground[i]-=m; ground[i-1]+=m; }
+  }
+  for (const f of flakes){
+    f.p += .02*k; f.y += (.4+f.r*.35)*k; f.x = (f.x + Math.sin(f.p)*.4*k + W) % W;
+    if (f.y >= surface(f.x)){
+      const i = col(f.x); if (ground[i]<cap) ground[i] += f.r*.3;
+      Object.assign(f, newFlake());
+    }
+  }
+  if (held){
+    const b = held, ox = b.x, floor = surface(px) - b.r*.85;
+    b.x = Math.max(b.r, Math.min(W-b.r, px));
+    b.y = py > floor - 25 ? floor : py;
+    b.a += (b.x-ox)/b.r;
+    collect(b, b.x-ox);
+    b.vx = (b.x-ox)*.6/k;
+  }
+  // bottom balls first, so stacked ones follow without lag
+  const place = b => {
+    if (b !== held){
+      if (b.under){ b.x = b.under.x + b.off; b.y = b.under.y - (b.under.r+b.r)*.8; }
+      else {
+        const ox = b.x;
+        b.vy += .45*k; b.x += b.vx*k; b.y += b.vy*k; b.vx *= Math.pow(.95,k);
+        if (b.x<b.r || b.x>W-b.r){ b.x = Math.max(b.r,Math.min(W-b.r,b.x)); b.vx *= -.5; }
+        const floor = surface(b.x) - b.r*.85;
+        if (b.y > floor){ b.y = floor; b.vy = 0; b.a += (b.x-ox)/b.r; collect(b, b.x-ox); }
+      }
+    }
+    if (b.over) place(b.over);
+  };
+  balls.filter(b=>!b.under).forEach(place);
+}
+
+function line(color, width, ...pts){
+  g.strokeStyle = color; g.lineWidth = width; g.lineCap = 'round';
+  g.beginPath(); pts.forEach(([x,y],i)=> i ? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke();
+}
+function dot(x,y,r,color){ g.fillStyle=color; g.beginPath(); g.arc(x,y,r,0,7); g.fill(); }
+
+function drawStack(root){
+  const s = []; for(let b=root;b;b=b.over) s.push(b);
+  s.forEach((b,i) => {
+    const {x,y,r} = b, head = s.length>1 && i===s.length-1;
+    if (s.length>1 && i === s.length-2)            // stick arms
+      for (const d of [-1,1]){
+        const hx = x+d*r*1.8, hy = y-r*.6;
+        line('#7a5236', Math.max(2,r*.09), [x+d*r*.8,y],[hx,hy]);
+        line('#7a5236', 2, [x+d*r*1.45,y-r*.39],[x+d*r*1.6,y-r*.75]);
+      }
+    const sh = g.createRadialGradient(x-r*.35,y-r*.4,r*.1,x,y,r);
+    sh.addColorStop(0,'#fff'); sh.addColorStop(1,'#bdd0ee');
+    dot(x,y,r,sh);
+    if (head){
+      dot(x-r*.3,y-r*.2,r*.1,'#1c2230'); dot(x+r*.3,y-r*.2,r*.1,'#1c2230');
+      g.fillStyle='#f08a24'; g.beginPath();
+      g.moveTo(x,y-r*.05); g.lineTo(x+r*.8,y+r*.15); g.lineTo(x,y+r*.2); g.fill();
+      for (let j=-2;j<=2;j++) dot(x+j*r*.18, y+r*(.52-j*j*.04), r*.06,'#1c2230');
+    } else if (s.length>1){
+      for (let j=-1;j<=1;j++) dot(x,y+j*r*.3,r*.09,'#1c2230');
+    } else {                                        // flecks show the roll
+      for (const [t,d] of b.dots) dot(x+Math.cos(t+b.a)*d*r, y+Math.sin(t+b.a)*d*r, r*.07,'#a9c0e4');
+    }
+  });
+}
+
+function draw(){
+  const sky = g.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#14233f'); sky.addColorStop(1,'#4a6494');
+  g.fillStyle = sky; g.fillRect(0,0,W,H);
+  for (const f of flakes) dot(f.x,f.y,f.r,'#ffffffcc');
+  g.fillStyle = '#e8f0fc'; g.beginPath(); g.moveTo(0,H);
+  ground.forEach((h,i)=>g.lineTo(i*STEP,H-h));
+  g.lineTo(W+STEP,H); g.fill();
+  balls.filter(b=>!b.under).forEach(drawStack);
+}
+
+addEventListener('resize', resize);
+resize();
+requestAnimationFrame(function loop(t){
+  const k = last ? Math.min(3,(t-last)/16.7) : 1; last = t;
+  update(k); draw(); requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
